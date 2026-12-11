@@ -3,7 +3,7 @@
 
 Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x40);
 
-const int CANAL = 0;
+const int CANAL = 1;
 const int SERVO_MIN = 150;   // ~0°
 const int SERVO_MAX = 300;   // ~180°
 
@@ -22,6 +22,8 @@ void setup()
 
 void loop()
 {
+  pwm.setPWM(0, 0, 45);
+  /*
   for (int pos = SERVO_MIN; pos <= SERVO_MAX; pos += 5)
   {
     pwm.setPWM(CANAL, 0, pos);
@@ -37,4 +39,5 @@ void loop()
     delay(20);
   }
   delay(500);
+  */
 }
