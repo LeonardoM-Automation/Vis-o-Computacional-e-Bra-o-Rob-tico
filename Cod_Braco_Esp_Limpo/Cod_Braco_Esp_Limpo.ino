@@ -16,8 +16,6 @@ Junta Juntas[5];
 
 
 
-
-
 //variaveis auxiliares
 unsigned long tempoAtual;
 unsigned long tempoAnterior;
@@ -34,10 +32,14 @@ int LimitadorGarra;
 char Cor;
 
 
+
 //dimensões construtivas em (mm)
 const float d1 = 150.0f;
 const float a2 = 120.0f;
-const float a3 = 220.0f;
+const float a3 = 120.0f;
+const float garra = 120.0f;
+
+
 
 //Coordenadas desejadas
 float Pos_Desejada[3];
@@ -54,6 +56,7 @@ const int PULSO_MAX = 512;  // Equivalente a ~2500 µs (180 graus)
 const int Pino_Base = 1;
 const int Pino_Ombro = 4;
 const int Pino_Cotovelo = 7;
+const int Pino_Pulso = 8;
 const int Pino_Garra = 11;
 
 
@@ -174,9 +177,23 @@ inline void Calcular_Ds()
 
 //leva o bloco até o destino______________________________________________________________________________________________________________________________________________________________________________________________
 
-inline void levarBloco()
+inline void Inicio()
 {
-  //implementar função pra levar bloco
+  do
+  { 
+    for(i=1;i<3;i++)
+    {
+      if(Juntas[i].pulsoAnterior<307)
+      {
+        Juntas[i].pulsoAnterior++; 
+      }else if(Juntas[i].pulsoAnterior>307)
+      {
+        Juntas[i].pulsoAnterior--;
+      }
+      pwm.setPWM(Juntas[i].id,0,Juntas[i].pulsoAnterior);
+    }
+  delay(15);
+  }while( Juntas[1].pulsoAnterior!=307 || Juntas[2].pulsoAnterior!=307 );
 }
 
 
@@ -186,49 +203,40 @@ inline void levarBloco()
 
 //le a proxima posição para a qual o robo deve ir______________________________________________________________________________________________________________________________________________________________________________________________
 
-inline void lerPosDesejada()
+void lerPosDesejada()
 {
-  if(PEGAR)
-  {
-    if (Serial.available() > 0) 
+  if (PEGAR)
+  {   
+    if (!Serial.available()) return;
+    //Inicio();
+    LimitadorGarra = 2;
+
+    String linha = Serial.readStringUntil('\n');
+    linha.trim();
+    if (linha.length() == 0) return;
+
+    float x, y, z;
+    char c;
+    if (sscanf(linha.c_str(), "%f %f %f %c", &x, &y, &z, &c) == 4)
     {
-      LimitadorGarra = 2;
-      // Ignora cliques acidentais apenas no Enter (\r ou \n)
-      char primeiroChar = Serial.peek();
-      if (primeiroChar == '\r' || primeiroChar == '\n') 
+      c = toupper(c);
+      if (c == 'R' || c == 'G' || c == 'B')
       {
-        Serial.read();
+        Pos_Desejada[0] = x;
+        Pos_Desejada[1] = y;
+        Pos_Desejada[2] = z + garra;
+        Cor = c;
         return;
       }
-      // Extrai os 3 valores numéricos
-      Pos_Desejada[0] = Serial.parseFloat();
-      Pos_Desejada[1] = Serial.parseFloat();
-      Pos_Desejada[2] = Serial.parseFloat();
-      while (Serial.available() > 0) 
-      {
-        char ch = Serial.read();
-        if (ch == 'R' || ch == 'G' || ch == 'B') 
-        {
-          Cor = toupper(ch);
-          break;
-        }
-      }
-      // Limpa o restante da linha (\r e \n) para a próxima digitação
-      while (Serial.available() > 0) 
-      {
-        Serial.read();
-      }
-      if (Cor != 'R' && Cor != 'G' && Cor != 'B')
-      {
-        Serial.print("Comando inválido");
-        Pos_Desejada[0] = 0;
-        Pos_Desejada[1] = 0;
-        Pos_Desejada[2] = 460;
-        Cor = 'R';
-      }
     }
+    Serial.println("Comando invalido. Use: X Y Z COR (ex: 100 50 20 R)");
+    return;   // mantém a posição anterior em vez de resetar
   }else
   {
+    if(LimitadorGarra == 1)
+    {
+      Inicio();
+    }
     
     if(Cor == 'R')
     {
@@ -249,7 +257,7 @@ inline void lerPosDesejada()
         Pos_Desejada[i]=Pos_B[i];
       }
     }
-    
+    return;
   }
 }
 
@@ -282,15 +290,19 @@ inline void Angulos()
   Calcular_Ds();
   
   Juntas[0].teta = atan2(Pos_Desejada[1],Pos_Desejada[0]);
-  Juntas[2].teta = atan2(sqrt(1-sq(D1)),D1);
   Juntas[1].teta = (atan2(Pos_Desejada[2]-d1,Kc) + atan2(sqrt(1-sq(D2)),D2));
+  Juntas[2].teta = atan2(sqrt(1-sq(D1)),D1);
+  Juntas[3].teta = PI/2 - atan2(Pos_Desejada[2]-d1,Kc);
+  
+  
+
   if(PEGAR)
   {
-    Juntas[3].teta = 0.0f;
+    Juntas[4].teta = 0.0f;
     PEGAR = false;
   }else
   {
-    Juntas[3].teta = 0.785398f;
+    Juntas[4].teta = 0.785398f;
     PEGAR = true;
   }
  
@@ -342,7 +354,7 @@ inline void Angulos()
 
 inline void calcularPulso() 
 {
-  for(i=0;i<4;i++)
+  for(i=0;i<5;i++)
   {
     Juntas[i].teta = constrain(Juntas[i].teta, 0.0, PI);
     Juntas[i].pulsoDestino = (int)((Juntas[i].teta / PI) * (PULSO_MAX - PULSO_MIN) + PULSO_MIN);
@@ -368,7 +380,7 @@ inline void moverRobo()
 
   do
   { 
-    for(i=0;i<3;i++)
+    for(i=0;i<4;i++)
     {
       if(Juntas[i].pulsoAnterior<Juntas[i].pulsoDestino)
       {
@@ -380,35 +392,22 @@ inline void moverRobo()
       pwm.setPWM(Juntas[i].id,0,Juntas[i].pulsoAnterior);
     }
   delay(15);
-  }while(Juntas[0].pulsoAnterior!=Juntas[0].pulsoDestino || Juntas[1].pulsoAnterior!=Juntas[1].pulsoDestino || Juntas[2].pulsoAnterior!=Juntas[2].pulsoDestino);
+  }while(Juntas[0].pulsoAnterior!=Juntas[0].pulsoDestino || Juntas[1].pulsoAnterior!=Juntas[1].pulsoDestino || Juntas[2].pulsoAnterior!=Juntas[2].pulsoDestino || Juntas[3].pulsoAnterior!=Juntas[3].pulsoDestino);
 
   if(LimitadorGarra>0)
   {
     do
     {
-      if(Juntas[3].pulsoAnterior<Juntas[3].pulsoDestino)
+      if(Juntas[4].pulsoAnterior<Juntas[4].pulsoDestino)
       {
-        Juntas[3].pulsoAnterior++; 
-      }else if(Juntas[3].pulsoAnterior>Juntas[3].pulsoDestino)
+        Juntas[4].pulsoAnterior++; 
+      }else if(Juntas[4].pulsoAnterior>Juntas[4].pulsoDestino)
       {
-        Juntas[3].pulsoAnterior--;
+        Juntas[4].pulsoAnterior--;
       }
-      pwm.setPWM(Juntas[3].id,0,Juntas[3].pulsoAnterior);
+      pwm.setPWM(Juntas[4].id,0,Juntas[4].pulsoAnterior);
       delay(50);
-    }while(Juntas[3].pulsoAnterior!=Juntas[3].pulsoDestino);
-   do
-    {
-      if(Juntas[1].pulsoAnterior<307)
-      {
-        Juntas[1].pulsoAnterior++; 
-      }else if(Juntas[1].pulsoAnterior>307)
-      {
-        Juntas[1].pulsoAnterior--;
-      }
-      pwm.setPWM(Juntas[1].id,0,Juntas[1].pulsoAnterior);
-      delay(50);
-    }while(Juntas[1].pulsoAnterior!=307);
-
+    }while(Juntas[4].pulsoAnterior!=Juntas[4].pulsoDestino);
   }
 
 }
@@ -433,27 +432,33 @@ void setup()
   PEGAR = true;
   intervalo = 500;
   LimitadorGarra = 2;
-  Pos_Desejada[0] = 0.0f;
+
+
+  Pos_Desejada[0] = a3;
   Pos_Desejada[1] = 0.0f;
-  Pos_Desejada[2] = a3+a2+d1;
+  Pos_Desejada[2] = d1+a2;
+
+
   for(i=0;i<4;i++)
   {
-    //Juntas[i].id = i;
     Juntas[i].pulsoDestino = PULSO_MIN;
     Juntas[i].pulsoAnterior = PULSO_MIN;
     Juntas[i].teta = 0;
   }
   Juntas[1].pulsoAnterior = 307;
+  Juntas[2]. pulsoAnterior = 307;
+
+
   Juntas[0].id = Pino_Base;
   Juntas[1].id = Pino_Ombro;
   Juntas[2].id = Pino_Cotovelo;
-  Juntas[3].id = Pino_Garra;
+  Juntas[3].id = Pino_Pulso;
+  Juntas[4].id = Pino_Garra;
 
   Serial.begin(115200);
   Wire.begin(21, 22);
   pwm.begin();
-  pwm.setPWMFreq(50); 
-  pwm.setPWM(8,0,102);       // 50 Hz para servos
+  pwm.setPWMFreq(50);        
   delay(1000);
 }
 
@@ -494,7 +499,7 @@ void loop()
       Serial.print(" Teta");
       Serial.print(i+1);
       Serial.print(": ");
-      Serial.print(Juntas[i].pulsoAnterior); 
+      Serial.print(Juntas[i].teta*180/PI); 
     }
     Serial.println();
   }

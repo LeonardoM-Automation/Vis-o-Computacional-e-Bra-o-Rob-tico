@@ -57,7 +57,7 @@ def carregar_calibracao(caminho=ARQUIVO):
 def main():
     # aceita indice da webcam (0, 1, ...) ou URL de camera IP (ex.: http://192.168.1.12:8080/video)
     fonte = sys.argv[1] if len(sys.argv) > 1 else "0"
-    camera_id = "http://192.168.1.5:8080/video"
+    camera_id = "http://192.168.1.8:8080/video"
     cam = cv2.VideoCapture(camera_id)
     cam.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)   # mesma resolucao do detector
     cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)

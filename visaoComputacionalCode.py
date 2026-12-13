@@ -12,13 +12,13 @@ from calibrar_camera import carregar_calibracao, pixel_para_mm
 # 1. CONFIGURACOES
 # =====================================================
 
-CAMERA_ID = "http://192.168.1.5:8080/video"
+CAMERA_ID = "http://192.168.1.8:8080/video"
 
 LARGURA = 1280
 ALTURA = 720
 
 AREA_MINIMA = 500
-Z_ALVO = 50
+Z_ALVO = 0
 
 # Estabilidade / tempo parado
 TEMPO_PARADO_MINIMO = 2.0  # segundos parado para enviar
