@@ -17,7 +17,7 @@ CAMERA_ID = "http://192.168.1.8:8080/video"
 LARGURA = 1280
 ALTURA = 720
 
-AREA_MINIMA = 500
+AREA_MINIMA = 800
 Z_ALVO = 0
 
 # Estabilidade / tempo parado
@@ -32,18 +32,61 @@ BAUDRATE = 115200
 
 INTERVALO_LOG = 1.0  # apenas para exibir resumo no terminal
 
-# Intervalos HSV
+# -----------------------------------------------------
+# Realce de contraste (CLAHE no canal L do espaco LAB)
+# -----------------------------------------------------
+CLAHE_LIMITE = 3.0          # maior = mais contraste (2.0 a 4.0 costuma ser bom)
+CLAHE_GRADE = (8, 8)        # tamanho dos blocos de equalizacao
+_clahe = cv2.createCLAHE(clipLimit=CLAHE_LIMITE, tileGridSize=CLAHE_GRADE)
+
+# -----------------------------------------------------
+# Criterios de "cor pura" aplicados em cada objeto
+# -----------------------------------------------------
+# Saturacao media minima (0-255) dentro do objeto.
+# Azul fica "lavado" com luz forte (S ~110), entao aceita menos;
+# a dominancia do canal B garante que continua sendo azul de verdade.
+SATURACAO_MEDIA_MIN = {
+    "R": 130,
+    "G": 150,
+    "B": 85,
+}
+# Brilho medio minimo (0-255): rejeita objetos muito escuros.
+# Verde aceita tons bem mais escuros (verde-escuro / verde-bandeira).
+BRILHO_MEDIO_MIN = {
+    "R": 70,
+    "G": 35,
+    "B": 70,
+}
+# Quanto o canal dominante deve superar cada um dos outros canais (0-255).
+# O verde escuro real puxa para o azul, entao a margem G-B e pequena,
+# mas a margem G-R continua alta para nao aceitar amarelo/oliva.
+MARGEM_DOMINANCIA = {
+    "R": {"G": 45, "B": 45},
+    "G": {"R": 45, "B": 8},
+    "B": {"R": 45, "G": 45},
+}
+SOLIDEZ_MINIMA = 0.85       # area / area do casco convexo: rejeita manchas irregulares
+PUREZA_MINIMA = 0.75        # fracao dos pixels do objeto que realmente estao na faixa de cor
+
+# Intervalos HSV (mais estreitos e com saturacao minima alta)
 CORES = {
     "R": [
-        (np.array([0, 100, 60]), np.array([10, 255, 255])),
-        (np.array([170, 100, 60]), np.array([179, 255, 255])),
+        (np.array([0, 130, 70]), np.array([9, 255, 255])),
+        (np.array([171, 130, 70]), np.array([179, 255, 255])),
     ],
     "G": [
-        (np.array([35, 70, 50]), np.array([85, 255, 255])),
+        (np.array([40, 150, 30]), np.array([95, 255, 255])),
     ],
     "B": [
-        (np.array([90, 70, 40]), np.array([130, 255, 255])),
+        (np.array([100, 80, 60]), np.array([126, 255, 255])),
     ],
+}
+
+# Indice do canal dominante no formato BGR do OpenCV
+INDICE_CANAL = {
+    "R": 2,
+    "G": 1,
+    "B": 0,
 }
 
 NOMES = {
@@ -63,36 +106,99 @@ DESENHO = {
 # 2. PRE-PROCESSAMENTO E MASCARAS
 # =====================================================
 
-def preparar_imagem(frame):
-    imagem = cv2.GaussianBlur(frame, (5, 5), 0)
+def realcar_contraste(frame):
+    """Aumenta o contraste sem distorcer a cor: CLAHE so no canal de luminancia."""
+    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    l = _clahe.apply(l)
+    lab = cv2.merge((l, a, b))
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
+def preparar_imagem(frame_realcado):
+    imagem = cv2.GaussianBlur(frame_realcado, (5, 5), 0)
     hsv = cv2.cvtColor(imagem, cv2.COLOR_BGR2HSV)
-    return hsv
+    return imagem, hsv
 
 
 def criar_mascara(hsv, intervalos):
-    mascara = np.zeros(hsv.shape[:2], dtype=np.uint8)
+    mascara_bruta = np.zeros(hsv.shape[:2], dtype=np.uint8)
 
     for inferior, superior in intervalos:
         parcial = cv2.inRange(hsv, inferior, superior)
-        mascara = cv2.bitwise_or(mascara, parcial)
+        mascara_bruta = cv2.bitwise_or(mascara_bruta, parcial)
 
     kernel = np.ones((5, 5), np.uint8)
-    mascara = cv2.morphologyEx(mascara, cv2.MORPH_OPEN, kernel, iterations=1)
+    mascara = cv2.morphologyEx(mascara_bruta, cv2.MORPH_OPEN, kernel, iterations=2)
     mascara = cv2.morphologyEx(mascara, cv2.MORPH_CLOSE, kernel, iterations=2)
 
-    return mascara
+    return mascara, mascara_bruta
 
 
 # =====================================================
-# 3. DETECCAO DOS OBJETOS
+# 3. VALIDACAO DE COR PURA
 # =====================================================
 
-def detectar_objetos(frame, H):
-    hsv = preparar_imagem(frame)
+def cor_e_pura(contorno, cor, bgr, hsv, mascara_bruta):
+    """
+    Confere se o objeto e claramente R, G ou B.
+    Retorna (aprovado, motivo).
+    """
+    area = cv2.contourArea(contorno)
+
+    # Solidez: objetos reais tem forma "cheia"; ruido tem forma irregular
+    casco = cv2.convexHull(contorno)
+    area_casco = cv2.contourArea(casco)
+    if area_casco == 0 or (area / area_casco) < SOLIDEZ_MINIMA:
+        return False, "forma irregular"
+
+    # Mascara apenas do objeto, recortada no retangulo envolvente
+    x, y, w, h = cv2.boundingRect(contorno)
+    mascara_obj = np.zeros((h, w), dtype=np.uint8)
+    cv2.drawContours(mascara_obj, [contorno], -1, 255, -1, offset=(-x, -y))
+    total = cv2.countNonZero(mascara_obj)
+    if total == 0:
+        return False, "vazio"
+
+    roi_bgr = bgr[y:y + h, x:x + w]
+    roi_hsv = hsv[y:y + h, x:x + w]
+    roi_bruta = mascara_bruta[y:y + h, x:x + w]
+
+    # Pureza: quantos pixels do objeto estao de fato na faixa de cor
+    dentro = cv2.countNonZero(cv2.bitwise_and(roi_bruta, mascara_obj))
+    if dentro / total < PUREZA_MINIMA:
+        return False, "cor misturada"
+
+    # Saturacao e brilho medios
+    _, s_media, v_media, _ = cv2.mean(roi_hsv, mask=mascara_obj)
+    if s_media < SATURACAO_MEDIA_MIN[cor]:
+        return False, "pouco saturado"
+    if v_media < BRILHO_MEDIO_MIN[cor]:
+        return False, "muito escuro"
+
+    # Dominancia do canal: ex. vermelho precisa ter R bem maior que G e B
+    media_bgr = cv2.mean(roi_bgr, mask=mascara_obj)[:3]
+    dominante = media_bgr[INDICE_CANAL[cor]]
+    for outro, margem in MARGEM_DOMINANCIA[cor].items():
+        if dominante - media_bgr[INDICE_CANAL[outro]] < margem:
+            return False, "canal nao dominante"
+
+    return True, "ok"
+
+
+# =====================================================
+# 4. DETECCAO DOS OBJETOS
+# =====================================================
+
+def detectar_objetos(frame_realcado, H, mostrar_mascaras=False):
+    bgr, hsv = preparar_imagem(frame_realcado)
     deteccoes = []
+    mascaras_debug = {}
 
     for cor, intervalos in CORES.items():
-        mascara = criar_mascara(hsv, intervalos)
+        mascara, mascara_bruta = criar_mascara(hsv, intervalos)
+        if mostrar_mascaras:
+            mascaras_debug[cor] = mascara
 
         contornos, _ = cv2.findContours(
             mascara,
@@ -103,6 +209,10 @@ def detectar_objetos(frame, H):
         for contorno in contornos:
             area = cv2.contourArea(contorno)
             if area < AREA_MINIMA:
+                continue
+
+            aprovado, _motivo = cor_e_pura(contorno, cor, bgr, hsv, mascara_bruta)
+            if not aprovado:
                 continue
 
             momentos = cv2.moments(contorno)
@@ -125,11 +235,11 @@ def detectar_objetos(frame, H):
             deteccoes.append(objeto)
 
     deteccoes.sort(key=lambda obj: obj["x_mm"])
-    return deteccoes
+    return deteccoes, mascaras_debug
 
 
 # =====================================================
-# 4. RASTREAMENTO E CONTROLE DE TEMPO PARADO
+# 5. RASTREAMENTO E CONTROLE DE TEMPO PARADO
 # =====================================================
 
 def distancia_2d(x1, y1, x2, y2):
@@ -241,8 +351,23 @@ def desenhar_deteccoes(frame, rastreados, agora):
         )
 
 
+def mostrar_janela_mascaras(mascaras_debug):
+    """Mostra as tres mascaras lado a lado (reduzidas) para ajustar os limites."""
+    paineis = []
+    for cor in ("R", "G", "B"):
+        m = mascaras_debug.get(cor)
+        if m is None:
+            continue
+        m = cv2.resize(m, (m.shape[1] // 3, m.shape[0] // 3))
+        m = cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
+        cv2.putText(m, NOMES[cor], (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, DESENHO[cor], 2)
+        paineis.append(m)
+    if paineis:
+        cv2.imshow("Mascaras (R | G | B)", np.hstack(paineis))
+
+
 # =====================================================
-# 5. ENVIO SERIAL
+# 6. ENVIO SERIAL
 # =====================================================
 
 def enviar_serial(objetos_prontos, conexao):
@@ -257,7 +382,7 @@ def enviar_serial(objetos_prontos, conexao):
 
 
 # =====================================================
-# 6. PROGRAMA PRINCIPAL
+# 7. PROGRAMA PRINCIPAL
 # =====================================================
 
 def main():
@@ -287,13 +412,15 @@ def main():
     camera.set(cv2.CAP_PROP_FRAME_HEIGHT, ALTURA)
 
     print("\n================================")
-    print(" DETECTOR DE CORES - VERSAO 7")
+    print(" DETECTOR DE CORES - VERSAO 8")
     print("================================")
     print(f"Envia apos {TEMPO_PARADO_MINIMO:.1f}s parado (tolerancia {TOLERANCIA_MM:.1f} mm)")
+    print("Pressione M para mostrar/ocultar as mascaras.")
     print("Pressione ESC para encerrar.")
 
     rastreados = {}
     ultimo_log = 0.0
+    mostrar_mascaras = False
 
     while True:
         sucesso, frame = camera.read()
@@ -302,16 +429,17 @@ def main():
             break
 
         agora = time.time()
-        deteccoes = detectar_objetos(frame, H)
+        frame_realcado = realcar_contraste(frame)
+        deteccoes, mascaras_debug = detectar_objetos(frame_realcado, H, mostrar_mascaras)
         prontos = atualizar_rastreamento(rastreados, deteccoes, agora)
 
         if prontos:
-            enviar_serial(prontos, conexao)
+            //enviar_serial(prontos, conexao)
 
-        desenhar_deteccoes(frame, rastreados, agora)
+        desenhar_deteccoes(frame_realcado, rastreados, agora)
 
         cv2.putText(
-            frame,
+            frame_realcado,
             f"Objetos detectados: {len(rastreados)}",
             (20, 40),
             cv2.FONT_HERSHEY_SIMPLEX,
@@ -335,10 +463,17 @@ def main():
             print(json.dumps(resumo, indent=4, ensure_ascii=False))
             ultimo_log = agora
 
-        cv2.imshow("Detector de Cores - Versao 7", frame)
+        cv2.imshow("Detector de Cores - Versao 8", frame_realcado)
+        if mostrar_mascaras:
+            mostrar_janela_mascaras(mascaras_debug)
 
-        if cv2.waitKey(1) & 0xFF == 27:
+        tecla = cv2.waitKey(1) & 0xFF
+        if tecla == 27:
             break
+        if tecla in (ord("m"), ord("M")):
+            mostrar_mascaras = not mostrar_mascaras
+            if not mostrar_mascaras:
+                cv2.destroyWindow("Mascaras (R | G | B)")
 
     camera.release()
     conexao.close()
